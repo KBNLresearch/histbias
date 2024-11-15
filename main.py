@@ -15,20 +15,51 @@ class HistoricalBiasAnalyzer:
         self.model = AutoModel.from_pretrained(model_name)
         self.model.eval()
 
-    def get_word_embedding(self, text: str, word: str) -> torch.Tensor:
+    def get_word_embedding(self, text: str, word: str, window_size: int = 128, stride: int = 64) -> torch.Tensor:
         """
-        Get the embedding for a specific word in the given text.
+        Get the embedding for a specific word in the given text using a sliding window approach.
+        
+        Args:
+            text (str): The input text.
+            word (str): The target word.
+            window_size (int): The size of each chunk (must be <= model's max length).
+            stride (int): The overlap between consecutive chunks.
+        
+        Returns:
+            torch.Tensor: The aggregated embedding for the word.
         """
-        inputs = self.tokenizer(text, return_tensors="pt", padding=True, truncation=True)
-        with torch.no_grad():
-            outputs = self.model(**inputs)
-        # Find the token index for the word
-        token_ids = inputs["input_ids"][0]
-        tokens = self.tokenizer.convert_ids_to_tokens(token_ids)
-        if word not in tokens:
+        # Tokenize the full text
+        tokens = self.tokenizer.tokenize(text)
+        token_ids = self.tokenizer.convert_tokens_to_ids(tokens)
+        
+        # Create sliding windows
+        chunks = [
+            token_ids[i : i + window_size]
+            for i in range(0, len(token_ids), stride)
+            if i + window_size <= len(token_ids) or i == 0
+        ]
+        
+        word_embeddings = []
+        
+        for chunk in chunks:
+            inputs = self.tokenizer.encode_plus(
+                chunk, return_tensors="pt", truncation=True, padding=True
+            )
+            with torch.no_grad():
+                outputs = self.model(**inputs)
+            
+            chunk_tokens = self.tokenizer.convert_ids_to_tokens(chunk)
+            if word in chunk_tokens:
+                # Collect embeddings for the word in this chunk
+                word_idx = chunk_tokens.index(word)
+                word_embedding = outputs.last_hidden_state[0, word_idx]
+                word_embeddings.append(word_embedding)
+        
+        if not word_embeddings:
             raise ValueError(f"Word '{word}' not found in the tokenized text.")
-        token_idx = tokens.index(word)
-        return outputs.last_hidden_state[0, token_idx]
+        
+        # Aggregate embeddings across all chunks (mean pooling)
+        return torch.stack(word_embeddings).mean(dim=0)
 
     def calculate_similarity(
         self, text: str, target: str, attributes: List[str]
