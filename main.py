@@ -3,6 +3,10 @@ from transformers import AutoTokenizer, AutoModel
 from torch.nn.functional import cosine_similarity
 import matplotlib.pyplot as plt
 from typing import List, Dict
+import requests
+from lxml import etree
+import gensim
+from gensim.parsing.preprocessing import STOPWORDS
 
 
 class HistoricalBiasAnalyzer:
@@ -14,6 +18,25 @@ class HistoricalBiasAnalyzer:
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModel.from_pretrained(model_name)
         self.model.eval()
+
+    def preprocess_text(self, text: str) -> str:
+        """
+        Preprocess the text by removing stopwords using Gensim's Dutch stopword list.
+        
+        Args:
+            text (str): The input text to preprocess.
+        
+        Returns:
+            str: The text with stopwords removed.
+        """
+        # Tokenize the text into words
+        words = text.split()
+
+        # Remove stopwords using Gensim's list of Dutch stopwords
+        words_filtered = [word for word in words if word.lower() not in STOPWORDS]
+
+        # Return the filtered text
+        return ' '.join(words_filtered)
 
     def get_word_embedding(self, text: str, word: str, window_size: int = 128, stride: int = 64) -> torch.Tensor:
         """
@@ -28,6 +51,9 @@ class HistoricalBiasAnalyzer:
         Returns:
             torch.Tensor: The aggregated embedding for the word.
         """
+        # Preprocess text to remove stopwords
+        text = self.preprocess_text(text)
+
         # Tokenize the full text
         tokens = self.tokenizer.tokenize(text)
         token_ids = self.tokenizer.convert_tokens_to_ids(tokens)
@@ -95,16 +121,39 @@ class HistoricalBiasAnalyzer:
         return results
 
 
-def load_corpus_for_period(period: str) -> str:
+def sru_query(period: str, base_url: str = "https://sru.kb.nl/sru") -> str:
     """
-    Load the text corpus for a given historical period.
-    (This function is a placeholder. Replace with actual loading logic from Delpher.)
+    Query the SRU endpoint to fetch OCR text from the KB Library for a specific time period.
+    
+    Args:
+        period (str): The time period to query (e.g., "1800-1810").
+        base_url (str): The base URL for the SRU interface.
+        
+    Returns:
+        str: The text content for the queried period.
     """
-    dummy_texts = {
-        "1800-1810": "De mannen waren moedig. De vrouwen waren intelligent.",
-        "1810-1820": "De arbeiders werden dom genoemd. Zakenlieden waren slim.",
+    params = {
+        "version": "1.2",
+        "operation": "searchRetrieve",
+        "query": f"dc.date >= {period.split('-')[0]} and dc.date <= {period.split('-')[1]}",
+        "recordSchema": "dc",
+        "startRecord": 1,
+        "maximumRecords": 200,
     }
-    return dummy_texts.get(period, "")
+    
+    response = requests.get(base_url, params=params)
+    if response.status_code == 200:
+        # Parse XML response to extract OCR texts
+        root = etree.fromstring(response.content)
+        records = root.findall(".//srw:record", namespaces={"srw": "http://www.loc.gov/zing/srw/"})
+        texts = []
+        for record in records:
+            ocr_text = record.find(".//dc:description", namespaces={"dc": "http://purl.org/dc/elements/1.1/"}).text
+            if ocr_text:
+                texts.append(ocr_text)
+        return " ".join(texts)
+    else:
+        raise Exception(f"SRU query failed: {response.status_code}")
 
 
 def plot_bias_over_time(results: Dict[str, Dict[str, float]], target_groups: List[str]):
@@ -141,7 +190,8 @@ def main():
     results = {}
     for period in periods:
         print(f"Analyzing period: {period}")
-        text = load_corpus_for_period(period)
+        # Query the KB Library using SRU for the period text
+        text = sru_query(period)
         bias_scores = analyzer.analyze_bias(text, target_groups, positive_attrs, negative_attrs)
         results[period] = bias_scores
         print(f"Period {period} results: {bias_scores}")
