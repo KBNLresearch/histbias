@@ -26,8 +26,9 @@ def download_ocr(url):
         
         with open("data" +os.sep+ filename, "a") as f:
             for part in data:
-                f.write(part.text)
-                f.write('\n')
+                if part.text:
+                    f.write(part.text)
+                    f.write('\n')
 
         return f"Saved: {filename}"
     except requests.RequestException as e:
