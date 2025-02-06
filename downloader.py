@@ -1,0 +1,35 @@
+import os
+import requests
+from celery import Celery
+from lxml import etree as ET
+
+
+# Load Celery configuration
+app = Celery("downloader")
+app.config_from_object("celeryconfig")
+
+# Ensure data directory exists
+DATA_DIR = "data"
+os.makedirs(DATA_DIR, exist_ok=True)
+
+@app.task
+def download_ocr(url):
+    """Download OCR"""
+    filename = url.split(',')[0]
+    url = url.split(',')[1]
+    try:
+        response = requests.get(url, timeout=10)
+
+        response.raise_for_status()  # Raise an error for bad responses (4xx/5xx)
+
+        data = ET.fromstring(response.content)
+        
+        with open("data" +os.sep+ filename, "a") as f:
+            for part in data:
+                f.write(part.text)
+                f.write('\n')
+
+        return f"Saved: {filename}"
+    except requests.RequestException as e:
+        return f"Error downloading {url}: {e}"
+
